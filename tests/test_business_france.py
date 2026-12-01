@@ -1,6 +1,7 @@
 """Tests of the Business France source, without network."""
 
 import copy
+import logging
 from datetime import date
 
 import pytest
@@ -30,10 +31,11 @@ CONFIG_URL = (
 class FakeResponse:
     """Minimal HTTP response, like those of requests."""
 
-    def __init__(self, status_code=200, text="", data=None):
+    def __init__(self, status_code=200, text="", data=None, headers=None):
         self.status_code = status_code
         self.text = text
         self.data = data
+        self.headers = headers or {}
 
     def json(self):
         return self.data
@@ -228,6 +230,61 @@ def test_search_offers_error_if_site_unreachable():
     with pytest.raises(bf.ApiError, match="ne répond pas") as error:
         bf.search_offers(session, "cle")
     assert isinstance(error.value.__cause__, requests.Timeout)
+
+
+AZURE_PAGE = """<!DOCTYPE html><html><head><title>Web App - Unavailable</title>
+<style type="text/css">html { height: 100%; }</style></head>
+<body><h1>Error 403 - Forbidden</h1><p>The web app has blocked your access.</p></body></html>"""
+
+
+def test_refusal_message_is_readable_and_says_what_to_do():
+    session = FakeSession([FakeResponse(status_code=403, text=AZURE_PAGE)])
+    with pytest.raises(bf.ApiError) as error:
+        bf.search_offers(session, "cle")
+    assert str(error.value) == (
+        "Le site a refusé la requête (code 403). L'adresse de l'API a peut-être changé. "
+        "Réponse : Error 403 - Forbidden The web app has blocked your access. "
+        "Détails dans offers.log, à côté de la base."
+    )
+
+
+@pytest.mark.parametrize(
+    "code, hint", [(401, "clé d'API"), (429, "Trop de requêtes"), (503, "en panne")]
+)
+def test_refusal_message_hint_depends_on_the_code(code, hint):
+    assert hint in bf.refusal_message(FakeResponse(status_code=code), "cle")
+
+
+def test_refusal_message_without_hint_or_text():
+    assert bf.refusal_message(FakeResponse(status_code=418), "cle") == (
+        "Le site a refusé la requête (code 418). Détails dans offers.log, à côté de la base."
+    )
+
+
+def test_readable_text_of_a_page_cut_in_its_style():
+    assert bf.readable_text("<p>Bonjour &amp; bienvenue</p><style>html { hei") == (
+        "Bonjour & bienvenue"
+    )
+
+
+def test_refused_request_is_logged_without_the_key(caplog):
+    headers = {"Server": "Azure", "Set-Cookie": "session=1"}
+    response = FakeResponse(status_code=403, text="refus de cle-secrete", headers=headers)
+    with caplog.at_level(logging.ERROR), pytest.raises(bf.ApiError) as error:
+        bf.search_offers(FakeSession([response]), "cle-secrete", {"query": "data"})
+    for expected in (bf.API_URL, "code 403", "'query': 'data'", "Azure", "refus de ***"):
+        assert expected in caplog.text
+    assert "session=1" not in caplog.text
+    assert "cle-secrete" not in caplog.text + str(error.value)
+
+
+def test_refused_page_is_logged_without_its_keys(caplog):
+    page = 'config:{API_KEY:"secret\\"1",GMAPS_API_KEY:"secret2",SITE:"visible"}'
+    session = FakeSession([FakeResponse(status_code=503, text=page)])
+    with caplog.at_level(logging.ERROR), pytest.raises(bf.ApiError):
+        bf.read_api_key(session)
+    assert bf.SEARCH_PAGE_URL in caplog.text and 'SITE:"visible"' in caplog.text
+    assert "secret" not in caplog.text
 
 
 # --- reference and offer_url --------------------------------------------------

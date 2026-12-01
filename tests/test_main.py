@@ -323,3 +323,41 @@ def test_letters_missing_input(capsys, letters_setup, tmp_path, with_fake_claude
     (tmp_path / "profil" / "cv" / "cv.pdf").unlink()
     assert cli.main(["letters", "--yes", *letters_setup[:2], *letters_setup[4:]]) == 1
     assert "Erreur : Aucun CV lisible" in capsys.readouterr().out
+
+
+def test_letters_use_the_default_choice(capsys, letters_setup, tmp_path, monkeypatch):
+    (tmp_path / "profil" / "exemples" / "autre.md").write_text("Autre style.", encoding="utf-8")
+    (tmp_path / "data" / "letters_inputs.json").write_text(
+        '{"cvs": ["cv.pdf"], "examples": ["autre.md"]}', encoding="utf-8"
+    )
+    prompts = []
+
+    def recording_claude(prompt, schema, model=None):
+        prompts.append(prompt)
+        return fake_claude(prompt, schema, model)
+
+    monkeypatch.setattr(cli, "run_letters", partial(generate.run_letters, ask=recording_claude))
+
+    assert cli.main(["letters", "--yes", *letters_setup[:2], *letters_setup[4:]]) == 0
+
+    assert "Entrées : CV cv.pdf ; anciennes lettres autre.md." in capsys.readouterr().out
+    assert len(prompts) == 2
+    assert all("Autre style." in p and "Ancien style." not in p for p in prompts)
+
+
+def test_letters_without_default_choice_use_every_file(
+    capsys, letters_setup, tmp_path, with_fake_claude
+):
+    assert cli.main(["letters", "--yes", *letters_setup[:2], *letters_setup[4:]]) == 0
+    assert "Entrées : CV cv.pdf ; anciennes lettres lettre_acme.docx." in capsys.readouterr().out
+
+
+def test_letters_default_choice_with_a_missing_file(
+    capsys, letters_setup, tmp_path, with_fake_claude
+):
+    (tmp_path / "data" / "letters_inputs.json").write_text(
+        '{"cvs": ["parti.pdf"], "examples": []}', encoding="utf-8"
+    )
+    assert cli.main(["letters", "--yes", *letters_setup[:2], *letters_setup[4:]]) == 1
+    assert "Erreur : Fichier introuvable" in capsys.readouterr().out
+    assert letters_in_db(tmp_path) == 0

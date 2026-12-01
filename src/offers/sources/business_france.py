@@ -1,6 +1,8 @@
 """Business France source (VIE offers)."""
 
+import html
 import json
+import logging
 import re
 import time
 from datetime import date
@@ -9,12 +11,15 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from offers.errors import OffersError
+from offers.logs import LOG_NAME
 from offers.model import Offer
 from offers.sources.base import FoundOffer, Source
 
 SITE_URL = "https://mon-vie-via.businessfrance.fr"
 SEARCH_PAGE_URL = SITE_URL + "/offres/recherche"
-API_URL = "https://civiweb-api-prd.azurewebsites.net/api/Offers/search"
+# Same address as OFFRE_API_ENDPOINT in the search page's HTML. The site
+# moved once already: check it there if the API answers 403.
+API_URL = "https://api-mon-vie-via.businessfrance.fr/api/Offers/search"
 
 # Offers per request. The API refuses values that are too large.
 PAGE_SIZE = 100
@@ -39,6 +44,31 @@ KNOWN_FILTERS = [
     "teletravail",
     "porteEnv",
 ]
+
+# Response headers that help to understand a refusal. Others (cookies,
+# for example) are not logged.
+LOGGED_HEADERS = [
+    "Content-Type",
+    "Date",
+    "Server",
+    "Location",
+    "Retry-After",
+    "x-ms-forbidden-ip",
+]
+LOGGED_TEXT_LENGTH = 20_000
+# Part of a refused response shown to the user.
+SHOWN_TEXT_LENGTH = 200
+HIDDEN = "***"
+# What to do, by HTTP code.
+REFUSAL_HINTS = {
+    401: "La clé d'API a peut-être changé.",
+    403: "L'adresse de l'API a peut-être changé.",
+    404: "L'adresse de l'API a peut-être changé.",
+    429: "Trop de requêtes : réessaie plus tard.",
+}
+SERVER_ERROR_HINT = "Le site est peut-être en panne : réessaie plus tard."
+
+logger = logging.getLogger(__name__)
 
 
 class ApiError(OffersError):
@@ -97,6 +127,9 @@ def read_api_key(session):
     try:
         response = session.get(SEARCH_PAGE_URL, timeout=TIMEOUT_SECONDS)
         response.raise_for_status()
+    except requests.HTTPError as err:
+        log_refusal("GET", SEARCH_PAGE_URL, response)
+        raise ApiError(f"Impossible d'ouvrir la page du site : {err}") from err
     except requests.RequestException as err:
         raise ApiError(f"Impossible d'ouvrir la page du site : {err}") from err
 
@@ -158,10 +191,52 @@ def post_search(session, api_key, body):
     except requests.RequestException as err:
         raise ApiError(f"Le site ne répond pas : {err}") from err
     if response.status_code != 200:
-        raise ApiError(
-            f"Le site a refusé la requête (code {response.status_code}) : {response.text[:200]}"
-        )
+        log_refusal("POST", API_URL, response, api_key, body)
+        raise ApiError(refusal_message(response, api_key))
     return response.json()
+
+
+def log_refusal(method, url, response, api_key=None, body=None):
+    """Log a refused request and its response, without any API key."""
+    headers = {name: response.headers[name] for name in LOGGED_HEADERS if name in response.headers}
+    logger.error(
+        "%s %s refusé, code %s\nRequête : %s\nEn-têtes : %s\nRéponse : %.*s",
+        method,
+        url,
+        response.status_code,
+        body,
+        headers,
+        LOGGED_TEXT_LENGTH,
+        hide_keys(response.text, api_key),
+    )
+
+
+def refusal_message(response, api_key):
+    """Return the message shown for a refused request: readable text, and what to do."""
+    code = response.status_code
+    hint = SERVER_ERROR_HINT if code >= 500 else REFUSAL_HINTS.get(code, "")
+    text = readable_text(hide_keys(response.text, api_key))[:SHOWN_TEXT_LENGTH]
+    parts = [
+        f"Le site a refusé la requête (code {code}).",
+        hint,
+        f"Réponse : {text}" if text else "",
+        f"Détails dans {LOG_NAME}, à côté de la base.",
+    ]
+    return " ".join(part for part in parts if part)
+
+
+def hide_keys(text, api_key=None):
+    """Hide the API keys: the one sent, and those written in a page's HTML."""
+    if api_key:
+        text = text.replace(api_key, HIDDEN)
+    return re.sub(r'(\w*KEY\w*:)"(?:[^"\\]|\\.)*"', rf'\1"{HIDDEN}"', text)
+
+
+def readable_text(text):
+    """Return the text of an HTML page, without its tags and styles."""
+    text = re.sub(r"(?is)<(head|style|script)\b.*?(</\1>|$)", " ", text)
+    text = html.unescape(re.sub(r"<[^>]*>", " ", text))
+    return " ".join(text.split())
 
 
 def reference(raw):

@@ -1,5 +1,6 @@
 """Tests of the « Lettres » page, with a fake Claude, a fake profile and a test database."""
 
+import json
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from offers.letters import LettersError
 from offers.letters.prompt import prompt_version
 from offers.storage.database import connect, list_letters, record_letter, set_letter_status
 from offers.ui import letters_job
+from offers.ui.inputs_view import DEFAULT_KEY
 from offers.ui.letter_link import reveal_in_finder
 from tests.letter_files import make_profile
 from tests.test_storage_offers import offer, save
@@ -73,6 +75,12 @@ def open_page(monkeypatch, paths):
     return open_page
 
 
+def checked_files(at):
+    """{file name: checked} of the inputs section."""
+    prefixes = ("letters_use_cv_", "letters_use_examples_")
+    return {c.label: c.value for c in at.checkbox if c.key.startswith(prefixes)}
+
+
 def texts(elements):
     return [element.value for element in elements]
 
@@ -104,13 +112,9 @@ def test_inputs_and_targets_are_listed(open_page, tmp_path):
     at = open_page()
 
     assert not at.exception
-    inputs = at.table[0].value
-    assert list(inputs.index) == ["CV", "Anciennes lettres", "Consignes"]
-    assert list(inputs.iloc[:, 0]) == [
-        "cv.pdf",
-        "lettre_acme.docx",
-        "consignes.md",
-    ]
+    assert checked_files(at) == {"cv.pdf": True, "lettre_acme.docx": True}
+    assert "Consignes : consignes.md" in texts(at.caption)
+    assert not at.checkbox(key=DEFAULT_KEY).value
     assert "photo.png" in texts(at.warning)[0]
     targets = at.dataframe[0].value
     assert list(targets["Titre"]) == ["Data 1", "Data 2"]
@@ -312,3 +316,151 @@ def test_reveal_errors(tmp_path):
         reveal_in_finder(tmp_path / "absent.docx", run=FakeRun())
     with pytest.raises(LettersError, match="Impossible d'ouvrir le Finder : refusé"):
         reveal_in_finder(tmp_path, run=FakeRun(1, "refusé"))
+
+
+# --- Choice of the inputs (T5.11) ---------------------------------------------
+
+
+def default_file(paths):
+    return paths["db"].parent / "letters_inputs.json"
+
+
+def add_example(tmp_path, name="lettre_foo.md"):
+    (tmp_path / "profil" / "exemples" / name).write_text("Autre style.", encoding="utf-8")
+
+
+def test_upload_adds_and_checks_the_file(open_page, tmp_path):
+    at = open_page()
+    uploader = at.file_uploader(key="letters_upload_cv_0")
+    assert uploader.accept_multiple_files
+    assert uploader.allowed_type == [".docx", ".md", ".pdf", ".txt"]
+
+    uploader.set_value(("autre.md", "# Autre CV".encode(), "text/markdown")).run()
+
+    assert not at.exception
+    assert (tmp_path / "profil" / "cv" / "autre.md").read_text(encoding="utf-8") == "# Autre CV"
+    assert checked_files(at)["autre.md"] is True
+    assert any(t.startswith("autre.md ajouté dans") for t in texts(at.success))
+    # The widget is emptied: a new key.
+    assert at.file_uploader(key="letters_upload_cv_1")
+
+
+def test_upload_replaces_a_file_of_the_same_name(open_page, tmp_path):
+    at = open_page()
+    at.file_uploader(key="letters_upload_examples_0").set_value(
+        [("lettre_acme.md", b"Nouveau style.", "text/markdown")]
+    ).run()
+    at.file_uploader(key="letters_upload_examples_1").set_value(
+        [("lettre_acme.md", b"Encore.", "text/markdown")]
+    ).run()
+
+    assert (tmp_path / "profil" / "exemples" / "lettre_acme.md").read_bytes() == b"Encore."
+    assert any(t.startswith("lettre_acme.md remplacé dans") for t in texts(at.success))
+
+
+def test_refused_upload_is_shown(open_page, tmp_path):
+    at = open_page()
+    at.file_uploader(key="letters_upload_cv_0").set_value(("vide.txt", b" ", "text/plain")).run()
+
+    assert any(t.startswith("Aucun texte trouvé dans vide.txt") for t in texts(at.error))
+    assert not (tmp_path / "profil" / "cv" / "vide.txt").exists()
+
+
+def test_unchecked_cv_replaces_the_button(open_page):
+    at = open_page()
+    at.checkbox(key="letters_use_cv_cv.pdf").uncheck().run()
+
+    assert any(t.startswith("Aucun CV lisible ou coché") for t in texts(at.error))
+    assert not [b for b in at.button if b.label == "Générer les lettres"]
+
+
+def test_default_choice_is_saved_and_found_again(open_page, paths, tmp_path):
+    add_example(tmp_path)
+    at = open_page()
+    at.checkbox(key="letters_use_examples_lettre_acme.docx").uncheck().run()
+    at.checkbox(key=DEFAULT_KEY).check().run()
+
+    assert json.loads(default_file(paths).read_text(encoding="utf-8")) == {
+        "cvs": ["cv.pdf"],
+        "examples": ["lettre_foo.md"],
+    }
+    # A change of the checkboxes follows into the default choice.
+    at.checkbox(key="letters_use_examples_lettre_acme.docx").check().run()
+    assert json.loads(default_file(paths).read_text(encoding="utf-8"))["examples"] == [
+        "lettre_acme.docx",
+        "lettre_foo.md",
+    ]
+    at.checkbox(key="letters_use_examples_lettre_foo.md").uncheck().run()
+
+    # A new session (the app relaunched) starts from the default choice;
+    # a file added since is not used, as with the command line.
+    add_example(tmp_path, "lettre_bar.md")
+    again = open_page()
+    assert again.checkbox(key=DEFAULT_KEY).value
+    assert checked_files(again) == {
+        "cv.pdf": True,
+        "lettre_acme.docx": True,
+        "lettre_bar.md": False,
+        "lettre_foo.md": False,
+    }
+
+
+def test_unchecked_default_forgets_the_choice(open_page, paths, tmp_path):
+    add_example(tmp_path)
+    at = open_page()
+    at.checkbox(key="letters_use_examples_lettre_foo.md").uncheck().run()
+    at.checkbox(key=DEFAULT_KEY).check().run()
+    at.checkbox(key=DEFAULT_KEY).uncheck().run()
+
+    assert not default_file(paths).exists()
+    # Every file is used again.
+    assert all(checked_files(open_page()).values())
+
+
+def test_missing_file_of_the_default_choice(open_page, paths):
+    default_file(paths).write_text(
+        '{"cvs": ["cv.pdf", "ancien.pdf"], "examples": []}', encoding="utf-8"
+    )
+    at = open_page()
+
+    assert not at.exception
+    assert any("introuvables (déplacés ou supprimés) : ancien.pdf" in t for t in texts(at.warning))
+    assert checked_files(at) == {"cv.pdf": True, "lettre_acme.docx": False}
+    assert button(at, "Générer les lettres")
+
+
+def test_unreadable_default_choice(open_page, paths):
+    default_file(paths).write_text("pas du json", encoding="utf-8")
+    at = open_page()
+
+    assert any(t.startswith("Choix par défaut des lettres illisible") for t in texts(at.error))
+    assert all(checked_files(at).values())
+
+
+def test_choice_survives_a_change_of_page(open_page):
+    at = open_page()
+    at.checkbox(key="letters_use_examples_lettre_acme.docx").uncheck().run()
+
+    at.switch_page("app_pages/offers.py").run()
+    at.switch_page(LETTERS).run()
+
+    assert checked_files(at)["lettre_acme.docx"] is False
+
+
+def test_generation_uses_the_checked_files(open_page, tmp_path, monkeypatch):
+    add_example(tmp_path)
+    prompts = []
+
+    def recording_claude(prompt, schema, model=None):
+        prompts.append(prompt)
+        return fake_claude("", schema, model)
+
+    monkeypatch.setattr(claude_code, "ask_json", recording_claude)
+    at = open_page()
+    at.checkbox(key="letters_use_examples_lettre_acme.docx").uncheck().run()
+    button(at, "Générer les lettres").click().run()
+    assert "Entrées : CV cv.pdf ; anciennes lettres lettre_foo.md." in texts(at.caption)
+    button(at, "Confirmer").click().run()
+    assert letters_job.get_letters_runner().job.finished.wait(WAIT)
+
+    assert prompts and all("Autre style." in p and "Ancien style." not in p for p in prompts)

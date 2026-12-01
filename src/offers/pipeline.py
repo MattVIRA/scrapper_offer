@@ -1,10 +1,12 @@
 """Orchestrate a collection: sources, database, Excel export."""
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 from offers.errors import OffersError
 from offers.exports.excel import ExcelError, ExcelReport, write_workbook
+from offers.logs import log_path, log_to_file
 from offers.scoring.keywords import KeywordScorer
 from offers.sources import create_source
 from offers.storage.database import (
@@ -16,6 +18,8 @@ from offers.storage.database import (
     record_run,
     save_source_result,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,23 @@ def run_collect(
     Raise OffersError if no source could be read: only the run log is
     written, the Excel file is not modified. A failed export (Excel file
     open, for example) does not undo the collection: it is in the report.
+    The details are written to the log file, next to the database.
     """
+    with log_to_file(log_path(db_path)):
+        logger.info("Début de la collecte")
+        try:
+            report = collect_and_export(
+                config, db_path, excel_path, now, sources, clock, on_source_done
+            )
+        except Exception:
+            logger.exception("Collecte arrêtée")
+            raise
+        logger.info("Fin de la collecte")
+    return report
+
+
+def collect_and_export(config, db_path, excel_path, now, sources, clock, on_source_done):
+    """Body of run_collect, once the log file is open."""
     if sources is None:
         sources = [create_source(source) for source in config.enabled_sources()]
     if not sources:
@@ -75,6 +95,7 @@ def run_collect(
             excel_report, excel_error = export_workbook(conn, excel_path, now.date()), None
         except ExcelError as err:
             excel_report, excel_error = None, str(err)
+            logger.warning("Export de l'Excel sauté : %s", err)
         duplicates = len(probable_duplicates(conn))
     finally:
         conn.close()
@@ -96,7 +117,10 @@ def collect_source(conn, source, score, now, clock):
         found = source.collect()
         saved = save_source_result(conn, source.name, found, online, score, now)
     except OffersError as err:
+        # With the trace: it holds the technical cause of the error.
+        logger.exception("%s : en erreur", source.name)
         record_run(conn, source.name, started_at, clock(), error=str(err))
         return SourceReport(source.name, error=str(err))
     record_run(conn, source.name, started_at, clock(), report=saved)
+    logger.info("%s : %d offres trouvées", source.name, len(found))
     return SourceReport(source.name, saved=saved)

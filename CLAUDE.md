@@ -11,9 +11,11 @@ dans `sources/base.py`), `storage/` (`database.py`, seul module qui parle
 à SQLite, `schema.sql`, `migrations/`), `scoring/`, `exports/`,
 `tracking.py` (statuts de suivi), `browsing.py` (filtres, compteurs,
 pastilles des listes, sans Streamlit), `pipeline.py` (orchestrateur),
+`logs.py` (journal `offers.log`, à côté de la base, pendant une collecte),
 `summary.py` (textes des bilans de collecte et de lettres), `backups.py`
 (sauvegardes, écriture atomique), `letters/` (lettres de motivation :
-`inputs.py` lit `profil/`, `prompt.py`, `document.py` écrit le `.docx`,
+`inputs.py` lit `profil/` et y ajoute les fichiers envoyés,
+`defaults.py` garde le choix des fichiers, `prompt.py`, `document.py` écrit le `.docx`,
 `generate.py` enchaîne le tout), `claude_code.py` (appel à `claude -p`,
 réutilisable par le lot 4), `__main__.py` (ligne de commande) et `ui/`,
 l'interface Streamlit :
@@ -27,7 +29,8 @@ l'interface Streamlit :
   largeur à côté de la fiche ; `offer_card.py` : fiche d'une offre ;
 - `background_job.py` : travail dans un fil de fond, un à la fois,
   utilisé par `collect_job.py` (collecte) et `letters_job.py`
-  (lettres) ; `letters_view.py` : sections de la page Lettres ;
+  (lettres) ; `letters_view.py` : sections de la page Lettres,
+  `inputs_view.py` : sa section « Entrées » ;
   `letter_link.py` : bouton « Ouvrir dans le Finder » ; `session.py` :
   chemins et ouverture de la base ; `labels.py` : choix de statut et de
   lettre.
@@ -68,6 +71,11 @@ ne pas les lancer sans accord sur ses fichiers. Les tests suffisent pour
 vérifier ; ils n'appellent jamais `claude` (lanceur ou `ask` remplacés)
 et créent leur profil inventé dans `tmp_path` (`tests/letter_files.py`).
 
+**Journal.** `collect` (et la page Collecte) écrit `data/offers.log`
+(`log_to_file`, rotation à 1 Mo, 3 anciens gardés) : début, fin, erreurs
+avec leur trace, réponses refusées par un site. Jamais de clé d'API ni de
+cookie dans le journal ou un message (`hide_keys`, `LOGGED_HEADERS`).
+
 **Lettres.** `config.yaml`, section `letters:` (chemins seulement,
 relatifs à `config.yaml`) : `profile_dir` (`profil/` : `cv/`,
 `exemples/`, `consignes.md`), `output_dir`
@@ -78,6 +86,12 @@ reçoit tout dans le prompt et renvoie la lettre en JSON (objet,
 formule d'appel, paragraphes, politesse, signature), vérifiée ; le
 programme écrit le `.docx` et la base. Les anciennes lettres sont son
 modèle principal ; ni coordonnées ni date dans la lettre.
+Section « Entrées » de la page : un fichier envoyé (`st.file_uploader`)
+est copié dans `profil/cv/` ou `profil/exemples/` (même nom : remplacé,
+sans sauvegarde) ; seuls les fichiers cochés servent. « Utiliser par
+défaut » garde ce choix dans `data/letters_inputs.json`, à côté de la
+base (hors git, jamais dans `config.yaml`), aussi lu par la commande
+`letters` ; sans ce fichier, tout le dossier sert.
 
 **Tester l'interface.** `AppTest` (`streamlit.testing.v1`), sans
 navigateur, sur une base dans `tmp_path`, jamais la vraie (ne pas lancer

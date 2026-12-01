@@ -80,6 +80,7 @@ def run_letters(
     ask=ask_json,
     on_letter_done=None,
     should_stop=None,
+    selection=None,
 ):
     """Write the letter of each offer of offer_ids that is still « À rédiger ».
 
@@ -89,8 +90,9 @@ def run_letters(
     on_letter_done: called with the LetterResult of each offer.
     should_stop: returns True to stop before the next offer; the letter
     being written is finished first.
+    selection: files of the profile to use (InputSelection); None uses all.
     """
-    inputs = load_inputs(letters_config)
+    inputs = load_inputs(letters_config, selection)
     template = load_prompt(letters_config.prompt)
     version = prompt_version(template)
 

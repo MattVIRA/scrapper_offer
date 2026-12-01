@@ -30,13 +30,16 @@ class LettersJob(BackgroundJob):
 class LettersRunner(BackgroundRunner):
     """Runs one generation at a time for the whole app."""
 
-    def start(self, db_path, letters_config, offer_ids, replace, now):
-        """Start writing the letters of these offers; return False if one is running."""
+    def start(self, db_path, letters_config, offer_ids, replace, now, selection=None):
+        """Start writing the letters of these offers; return False if one is running.
+
+        selection: files of the profile to use (InputSelection); None uses all.
+        """
         job = LettersJob(now, offer_ids=list(offer_ids))
-        return self.run(job, partial(generate, db_path, letters_config, replace))
+        return self.run(job, partial(generate, db_path, letters_config, replace, selection))
 
 
-def generate(db_path, letters_config, replace, job):
+def generate(db_path, letters_config, replace, selection, job):
     """Work of the thread: save the database, then write the letters."""
     backup_database(db_path, job.started_at)
     # The connection is opened in the thread that uses it.
@@ -51,6 +54,7 @@ def generate(db_path, letters_config, replace, job):
             ask=claude_code.ask_json,
             on_letter_done=job.done.append,
             should_stop=job.stop_requested.is_set,
+            selection=selection,
         )
 
 

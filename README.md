@@ -266,6 +266,7 @@ la page Lettres. Relisez toujours une lettre avant de l'envoyer.
 | Chemin | Contenu | Versionné |
 |---|---|---|
 | `data/offers.db` | Base des offres et du suivi : **la référence** | Non |
+| `data/offers.log` | Journal des collectes : à lire en cas d'erreur | Non |
 | `data/backup/` | Sauvegardes de la base (30 gardées) et de `config.yaml` | Non |
 | `output/offres_vie.xlsx` | Export Excel, offres hors corbeille | Non |
 | `output/backup/` | Versions précédentes de l'Excel | Non |

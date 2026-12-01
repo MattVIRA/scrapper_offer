@@ -72,3 +72,10 @@ def letters_total(report):
 def letters_summary(report):
     """Return the lines of the summary of a LettersReport: one per offer, then the total."""
     return [*(letter_line(result) for result in report.results), letters_total(report)]
+
+
+def inputs_line(selection):
+    """Files of the profile the letters are written from (InputSelection)."""
+    cvs = ", ".join(selection.cvs) or "aucun"
+    examples = ", ".join(selection.examples) or "aucune"
+    return f"Entrées : CV {cvs} ; anciennes lettres {examples}."

@@ -4,7 +4,13 @@ import pytest
 
 from offers.config import LettersConfig
 from offers.letters import LettersError
-from offers.letters.inputs import load_inputs, read_text
+from offers.letters.inputs import (
+    InputSelection,
+    add_file,
+    load_inputs,
+    profile_files,
+    read_text,
+)
 from tests.letter_files import make_profile, write_docx, write_pdf
 
 
@@ -98,3 +104,87 @@ def test_file_without_text(tmp_path):
     for path in (empty_pdf, empty_docx):
         with pytest.raises(LettersError, match="Aucun texte trouvé"):
             read_text(path)
+
+
+# --- Choice of the files and files sent from the page (T5.11) -----------------
+
+
+def test_profile_files_lists_without_reading(tmp_path):
+    profile = make_profile(tmp_path)
+    # Not read: a broken file is still listed.
+    (profile / "exemples" / "casse.pdf").write_bytes(b"pas un pdf")
+    (profile / "cv" / "photo.png").write_bytes(b"png")
+
+    files = profile_files(LettersConfig(profile_dir=profile))
+
+    assert files.cvs == ("cv.pdf",)
+    assert files.examples == ("casse.pdf", "lettre_acme.docx")
+    assert [path.name for path in files.ignored] == ["photo.png"]
+
+
+def test_only_the_selected_files_are_read(tmp_path):
+    profile = make_profile(tmp_path)
+    (profile / "cv" / "autre.txt").write_text("Autre CV", encoding="utf-8")
+    (profile / "exemples" / "casse.pdf").write_bytes(b"pas un pdf")
+
+    inputs = load_inputs(
+        LettersConfig(profile_dir=profile), InputSelection(cvs=("autre.txt",), examples=())
+    )
+
+    assert [cv.name for cv in inputs.cvs] == ["autre.txt"]
+    assert inputs.examples == []
+    assert inputs.instructions == "Ton direct, une page."
+
+
+def test_selected_file_missing(tmp_path):
+    profile = make_profile(tmp_path)
+    selection = InputSelection(cvs=("cv.pdf",), examples=("partie.docx",))
+
+    with pytest.raises(LettersError, match="Fichier introuvable : .*partie.docx.*décoche"):
+        load_inputs(LettersConfig(profile_dir=profile), selection)
+
+
+def test_no_cv_selected(tmp_path):
+    profile = make_profile(tmp_path)
+    selection = InputSelection(cvs=(), examples=("lettre_acme.docx",))
+
+    with pytest.raises(LettersError, match="Aucun CV lisible ou coché"):
+        load_inputs(LettersConfig(profile_dir=profile), selection)
+
+
+def test_add_file(tmp_path):
+    folder = tmp_path / "profil" / "cv"
+
+    assert add_file(folder, "cv.md", "# CV\nPython".encode()) is False
+    assert (folder / "cv.md").read_text(encoding="utf-8") == "# CV\nPython"
+    # Same name: replaced, without backup.
+    assert add_file(folder, "cv.md", b"Nouveau CV") is True
+    assert (folder / "cv.md").read_bytes() == b"Nouveau CV"
+    assert [path.name for path in folder.iterdir()] == ["cv.md"]
+
+
+def test_add_file_keeps_only_the_name(tmp_path):
+    folder = tmp_path / "cv"
+    add_file(folder, "../../ailleurs.txt", b"CV")
+    assert (folder / "ailleurs.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("photo.png", b"png", "Format non lu : photo.png"),
+        ("cv.pdf", b"pas un pdf", "Impossible de lire cv.pdf"),
+        ("vide.txt", b"  ", "Aucun texte trouvé dans vide.txt"),
+    ],
+)
+def test_refused_file_writes_nothing(tmp_path, name, content, message):
+    folder = tmp_path / "cv"
+    folder.mkdir()
+    (folder / "cv.pdf").write_bytes(b"ancien")
+
+    with pytest.raises(LettersError, match=message):
+        add_file(folder, name, content)
+
+    # The old file is kept, no temporary file is left.
+    assert [path.name for path in folder.iterdir()] == ["cv.pdf"]
+    assert (folder / "cv.pdf").read_bytes() == b"ancien"

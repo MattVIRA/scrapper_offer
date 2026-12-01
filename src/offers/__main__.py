@@ -8,11 +8,19 @@ from pathlib import Path
 
 from offers.config import load_config
 from offers.errors import OffersError
+from offers.letters.defaults import load_selection, selection_path
 from offers.letters.generate import has_letter, letters_to_write, run_letters
+from offers.letters.inputs import profile_files
 from offers.pipeline import export_workbook, run_collect
 from offers.sources import SOURCES, source_label
 from offers.storage.database import backup_database, connect, probable_duplicates
-from offers.summary import collect_summary, excel_summary, letter_line, letters_total
+from offers.summary import (
+    collect_summary,
+    excel_summary,
+    inputs_line,
+    letter_line,
+    letters_total,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config.yaml"
@@ -143,6 +151,9 @@ def letters(args):
     for stored, path in targets:
         present = " (lettre déjà présente)" if has_letter(stored) else ""
         print(f"  {stored.offer.title} — {stored.offer.company or '?'}{present}")
+    # The choice made on the page with « Utiliser par défaut », if any.
+    selection = load_selection(selection_path(args.db))
+    print(inputs_line(selection or profile_files(letters_config).selection()))
     question = "Écrire ces lettres ? Chaque lettre utilise ton forfait Claude. [o/N] "
     if not args.yes and input(question).strip().lower() not in YES_ANSWERS:
         print("Annulé : aucune lettre écrite.")
@@ -156,6 +167,7 @@ def letters(args):
         now,
         replace=args.replace,
         on_letter_done=lambda result: print(letter_line(result)),
+        selection=selection,
     )
     print(letters_total(report))
 

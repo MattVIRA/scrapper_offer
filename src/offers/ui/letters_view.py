@@ -1,4 +1,7 @@
-"""Sections of the « Lettres » page: inputs, prompt, generation, letters written."""
+"""Sections of the « Lettres » page: prompt, generation, letters written.
+
+The inputs are in inputs_view.py.
+"""
 
 from datetime import datetime
 
@@ -6,9 +9,8 @@ import streamlit as st
 
 from offers.letters import LettersError
 from offers.letters.generate import has_letter
-from offers.letters.inputs import CV_DIR, EXAMPLES_DIR, INSTRUCTIONS_FILE
 from offers.letters.prompt import load_prompt, prompt_version, save_prompt
-from offers.summary import letter_line, letters_total
+from offers.summary import inputs_line, letter_line, letters_total
 from offers.tracking import status_label
 from offers.ui.letter_link import finder_button
 
@@ -29,37 +31,6 @@ NO_COMPANY = "entreprise non précisée"
 
 def offer_name(offer):
     return f"{offer.title} — {offer.company or NO_COMPANY}"
-
-
-def file_names(documents):
-    return ", ".join(document.name for document in documents)
-
-
-def show_inputs(letters_config, inputs, error):
-    """What the letters are written from, found in the profile folder."""
-    st.subheader("Entrées")
-    st.caption(
-        f"Dossier du profil : {letters_config.profile_dir} ({CV_DIR}/, {EXAMPLES_DIR}/, "
-        f"{INSTRUCTIONS_FILE})"
-    )
-    if error:
-        st.error(error, icon=":material/error:")
-        return
-    st.table(
-        {
-            "CV": file_names(inputs.cvs),
-            "Anciennes lettres": file_names(inputs.examples) or "aucune",
-            "Consignes": INSTRUCTIONS_FILE if inputs.instructions else "aucune",
-        },
-        border="horizontal",
-        width="content",
-    )
-    if inputs.ignored:
-        names = ", ".join(path.name for path in inputs.ignored)
-        st.warning(
-            f"Fichiers ignorés (format non lu : .pdf, .docx, .md ou .txt) : {names}",
-            icon=":material/warning:",
-        )
 
 
 def save_prompt_text(path, backup_dir):
@@ -140,17 +111,18 @@ def close_confirmation():
     st.session_state[CONFIRMING_KEY] = False
 
 
-def start_generation(runner, db_path, letters_config, targets):
+def start_generation(runner, db_path, letters_config, targets, selection):
     """Callback of « Confirmer »: start the generation in the background."""
     replace = st.session_state.get(REPLACE_KEY, False)
-    runner.start(db_path, letters_config, [s.id for s, _ in targets], replace, datetime.now())
+    offer_ids = [s.id for s, _ in targets]
+    runner.start(db_path, letters_config, offer_ids, replace, datetime.now(), selection)
     close_confirmation()
 
 
 # The open state is kept in the session: a click in the dialog reruns the page.
 @st.dialog("Générer les lettres", width="medium", on_dismiss=close_confirmation)
-def confirm_generation(runner, db_path, letters_config, targets):
-    """Confirmation of the offers targeted, before any call to Claude."""
+def confirm_generation(runner, db_path, letters_config, targets, selection):
+    """Confirmation of the offers targeted and the files used, before any call to Claude."""
     st.markdown(f"**{len(targets)} lettres** vont être écrites :")
     st.text(
         "\n".join(
@@ -159,6 +131,7 @@ def confirm_generation(runner, db_path, letters_config, targets):
             for stored, path in targets
         )
     )
+    st.caption(inputs_line(selection))
     st.warning(
         "Chaque lettre utilise ton forfait Claude, environ une minute par lettre.",
         icon=":material/info:",
@@ -177,14 +150,14 @@ def confirm_generation(runner, db_path, letters_config, targets):
             type="primary",
             key="letters_confirm",
             on_click=start_generation,
-            args=(runner, db_path, letters_config, targets),
+            args=(runner, db_path, letters_config, targets, selection),
         )
     # A click in a dialog only reruns the dialog: the whole page must rerun to close it.
     if cancelled or confirmed:
         st.rerun()
 
 
-def show_generate_button(runner, db_path, letters_config, targets):
+def show_generate_button(runner, db_path, letters_config, targets, selection):
     """Large « Générer les lettres » button, then its confirmation."""
     running = runner.job is not None and runner.job.running
     _, middle, _ = st.columns([1, 2, 1])
@@ -198,7 +171,7 @@ def show_generate_button(runner, db_path, letters_config, targets):
         on_click=open_confirmation,
     )
     if st.session_state.get(CONFIRMING_KEY) and targets and not running:
-        confirm_generation(runner, db_path, letters_config, targets)
+        confirm_generation(runner, db_path, letters_config, targets, selection)
 
 
 @st.fragment(run_every=PROGRESS_REFRESH)
